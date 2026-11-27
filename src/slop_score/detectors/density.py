@@ -1,0 +1,120 @@
+"""Rate-based detectors: hedging, dash overuse, and rule-of-three lists.
+
+A single hedge or em dash is ordinary writing. These detectors only report
+findings once the rate across the document passes a threshold, and the
+sub-score grows with the excess over that threshold.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from typing import Any, ClassVar
+
+from .. import lexicon
+from ..models import Finding
+from ..text import Document
+from .base import Detector, Evaluation, compile_patterns, saturate
+
+
+class _ThresholdDetector(Detector):
+    """Reports findings only when weighted hits per 100 words exceed a threshold."""
+
+    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 1.0}
+    unit: ClassVar[str] = "hits"
+
+    def evaluate(self, doc: Document, findings: list[Finding]) -> Evaluation:
+        threshold = float(self.options["max_per_100_words"])
+        rate = doc.per_100_words(sum(f.weight for f in findings))
+        summary = f"{rate:.1f} {self.unit} per 100 words (threshold {threshold:g})"
+        if rate <= threshold:
+            return Evaluation(0.0, summary)
+        return Evaluation(saturate(rate - threshold, self.rate_scale), summary, findings)
+
+
+class HedgingDetector(_ThresholdDetector):
+    id = "hedging"
+    name = "Hedging density"
+    description = "Too many qualifiers ('might', 'arguably', 'to some extent') per 100 words."
+    default_weight = 0.35
+    rate_scale = 2.0
+    unit = "hedges"
+    lexical = True
+    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 2.0, "extra": []}
+
+    def __init__(self, *, weight: float | None = None, **options: Any) -> None:
+        super().__init__(weight=weight, **options)
+        self.patterns = compile_patterns(lexicon.HEDGES) + compile_patterns(self.options["extra"])
+
+    def find(self, doc: Document) -> Iterable[Finding]:
+        taken: list[tuple[int, int]] = []
+        # Patterns are ordered so that multi-word hedges ("could potentially")
+        # claim their span before the single words inside them.
+        for pattern in self.patterns:
+            for m in pattern.regex.finditer(doc.masked):
+                if any(m.start() < e and s < m.end() for s, e in taken):
+                    continue
+                taken.append((m.start(), m.end()))
+                word = " ".join(doc.text[m.start() : m.end()].split())
+                stacked = pattern.weight >= 2.0
+                yield self.finding(
+                    m.start(),
+                    m.end(),
+                    f"Stacked hedge: '{word}'" if stacked else f"Hedge: '{word}'",
+                    "Pick one qualifier, or commit to the claim."
+                    if stacked
+                    else "Commit to the claim, or say what the uncertainty depends on.",
+                    pattern.weight,
+                )
+
+
+class EmDashDetector(_ThresholdDetector):
+    id = "em-dash"
+    name = "Dash overuse"
+    description = "Em dashes (and '--' or spaced en dashes) used as all-purpose punctuation."
+    default_weight = 0.35
+    rate_scale = 1.0
+    unit = "dashes"
+    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 0.8}
+
+    _DASH_RE = re.compile(r"\s*—\s*|(?<=\w) – (?=\w)|(?<=\w) ?--(?!-) ?(?=\w)")
+
+    def find(self, doc: Document) -> Iterable[Finding]:
+        for m in self._DASH_RE.finditer(doc.masked):
+            yield self.finding(
+                m.start(),
+                m.end(),
+                "Dash used as a connector",
+                "Use a comma, a colon, parentheses, or split the sentence.",
+            )
+
+
+class RuleOfThreeDetector(_ThresholdDetector):
+    id = "rule-of-three"
+    name = "Rule-of-three lists"
+    description = "Reflexive triplets like 'fast, reliable, and scalable'."
+    default_weight = 0.3
+    rate_scale = 1.0
+    unit = "triplets"
+    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 0.6}
+
+    _ITEM = r"[A-Za-z][\w'’-]*(?: [A-Za-z][\w'’-]*){0,2}"
+    _TRIPLET_RE = re.compile(rf"({_ITEM}), ({_ITEM}),? (?:and|or) ({_ITEM})(?=[\s.,;:!?)]|$)")
+
+    def find(self, doc: Document) -> Iterable[Finding]:
+        for sentence in doc.sentences:
+            if sentence.kind in ("heading", "table"):
+                continue
+            segment = doc.masked[sentence.span.start : sentence.span.end]
+            for m in self._TRIPLET_RE.finditer(segment):
+                before = segment[: m.start()].rstrip()
+                if before.endswith(","):
+                    continue  # part of a longer list; four items are not a triplet
+                start = sentence.span.start + m.start()
+                end = sentence.span.start + m.end()
+                yield self.finding(
+                    start,
+                    end,
+                    "Three-item list",
+                    "Check that all three items earn their place; two or four is fine too.",
+                )
