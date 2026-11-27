@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "slop-score"
+version = "0.1.0"
+description = "A heuristic style linter that scores how formulaic, LLM-flavoured prose reads and explains why."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mayank" }]
+keywords = ["linter", "prose", "writing", "style", "llm", "markdown", "docs"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Documentation",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Text Processing :: Linguistic",
+    "Typing :: Typed",
+]
+dependencies = ["rich>=13.0"]
+
+[project.optional-dependencies]
+llm = ["anthropic>=1.0"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+slop-score = "slop_score.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/mayank-urnextdoor/slop-score"
+Issues = "https://github.com/mayank-urnextdoor/slop-score/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/slop_score"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # bugbear
+    "UP",  # pyupgrade
+    "SIM", # simplify
+    "RUF", # ruff-specific
+    "PT",  # pytest style
+]
+ignore = ["RUF001", "RUF002", "RUF003"]  # we deliberately work with dashes and curly quotes
+
+[tool.ruff.format]
+quote-style = "double"
