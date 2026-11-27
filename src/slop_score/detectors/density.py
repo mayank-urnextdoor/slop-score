@@ -90,13 +90,19 @@ class EmDashDetector(_ThresholdDetector):
 
 
 class RuleOfThreeDetector(_ThresholdDetector):
+    """Flags three-item lists once they become a habit.
+
+    Triplets are normal in prose; we only report them when there are at least
+    ``min_count`` and they exceed ``max_per_100_words``.
+    """
+
     id = "rule-of-three"
     name = "Rule-of-three lists"
     description = "Reflexive triplets like 'fast, reliable, and scalable'."
     default_weight = 0.3
     rate_scale = 1.0
     unit = "triplets"
-    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 0.6}
+    default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 1.0, "min_count": 2}
 
     _ITEM = r"[A-Za-z][\w'’-]*(?: [A-Za-z][\w'’-]*){0,2}"
     _TRIPLET_RE = re.compile(rf"({_ITEM}), ({_ITEM}),? (?:and|or) ({_ITEM})(?=[\s.,;:!?)]|$)")
@@ -110,7 +116,14 @@ class RuleOfThreeDetector(_ThresholdDetector):
                 before = segment[: m.start()].rstrip()
                 if before.endswith(","):
                     continue  # part of a longer list; four items are not a triplet
-                start = sentence.span.start + m.start()
+                # Items in a real triplet are parallel, so trim the first item to
+                # the length of the second ("It is fast, reliable, and scalable"
+                # starts at "fast", not at "It").
+                first_words = m.group(1).split()
+                keep = len(m.group(2).split())
+                skipped = " ".join(first_words[:-keep]) if len(first_words) > keep else ""
+                offset = len(skipped) + 1 if skipped else 0
+                start = sentence.span.start + m.start() + offset
                 end = sentence.span.start + m.end()
                 yield self.finding(
                     start,
@@ -118,3 +131,9 @@ class RuleOfThreeDetector(_ThresholdDetector):
                     "Three-item list",
                     "Check that all three items earn their place; two or four is fine too.",
                 )
+
+    def evaluate(self, doc: Document, findings: list[Finding]) -> Evaluation:
+        if len(findings) < int(self.options["min_count"]):
+            rate = doc.per_100_words(len(findings))
+            return Evaluation(0.0, f"{len(findings)} triplet(s), {rate:.1f} per 100 words")
+        return super().evaluate(doc, findings)
