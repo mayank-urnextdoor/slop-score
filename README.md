@@ -120,6 +120,11 @@ slop-score --list-detectors           # ids, weights and descriptions
 Other options: `--disable ID` and `--only ID` (both repeatable), `--config FILE`, `--no-config`,
 `--max-findings N` (0 shows all) and `--no-color`.
 
+PowerShell and cmd.exe don't expand `*`, so slop-score expands patterns itself. That also
+means a quoted recursive pattern works in any shell: `slop-score "docs/**/*.md"`. Files are
+read as UTF-8, with or without a BOM, or as UTF-16 with a BOM (what `>` writes in Windows
+PowerShell 5.1).
+
 The exit code is `0` when every file passes and `1` when any file is above the threshold.
 Usage, config and file errors exit with `2`.
 
@@ -197,7 +202,10 @@ deterministic nor offline.
 ```python
 from slop_score import analyze, load_config
 
-report = analyze(open("draft.md", encoding="utf-8").read(), source="draft.md")
+with open("draft.md", encoding="utf-8") as fh:
+    text = fh.read()
+
+report = analyze(text, source="draft.md")
 print(report.score, report.label)  # for example: 94.9 heavy
 
 for result in report.results:  # per-detector breakdown
@@ -206,6 +214,7 @@ for result in report.results:  # per-detector breakdown
 for finding in report.findings:  # all findings in document order
     print(finding.span.start, finding.span.end, finding.message, finding.suggestion)
 
+# with settings from a config file (load_config also reads [tool.slop-score] in pyproject.toml)
 report = analyze(text, load_config(".slop-score.toml"))
 ```
 
@@ -316,7 +325,8 @@ extra = [
 enabled = false
 ```
 
-`extra` patterns are plain phrases unless `regex = true`. Whitespace in a plain phrase matches
+`extra` patterns are plain phrases unless `regex = true`. A bare string such as
+`extra = ["move the needle"]` is shorthand for `{ pattern = "move the needle" }`. Whitespace in a plain phrase matches
 any run of whitespace, including line breaks. The lexical detectors accept `extra`: that means
 `stock-phrases`, `llm-vocabulary`, `transitions` and `hedging`. Your patterns are checked
 before the built-in ones, so they win where both match. Regex patterns are combined into one
@@ -343,14 +353,17 @@ A commented example lives in [`examples/slop-score.toml`](examples/slop-score.to
 ```yaml
 repos:
   - repo: https://github.com/mayank-urnextdoor/slop-score
-    rev: main  # pin a commit SHA for reproducible runs
+    rev: v0.1.0
     hooks:
       - id: slop-score
         args: ["--fail-above", "35"]
         files: ^docs/
 ```
 
-The hook runs on Markdown files and fails above 40 unless you pass different `args`.
+The hook runs on Markdown files and fails above 40 unless you pass different `args`. Use a
+release tag or a commit SHA for `rev`. pre-commit warns about branch names like `main`
+because it never updates them after the first install; run `pre-commit autoupdate` to move
+to a newer release.
 
 ### GitHub Actions
 
@@ -358,7 +371,7 @@ The hook runs on Markdown files and fails above 40 unless you pass different `ar
 slop-score and checks the Markdown files changed in a pull request. The core of it:
 
 ```yaml
-- run: pip install "git+https://github.com/mayank-urnextdoor/slop-score@main"
+- run: pip install "git+https://github.com/mayank-urnextdoor/slop-score@v0.1.0"
 - run: slop-score docs/*.md --fail-above 40
 ```
 

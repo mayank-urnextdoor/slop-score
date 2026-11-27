@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install slop-score
-        run: pip install "git+https://github.com/mayank-urnextdoor/slop-score@main"
+        run: pip install "git+https://github.com/mayank-urnextdoor/slop-score@v0.1.0"
       - name: Score changed Markdown files
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

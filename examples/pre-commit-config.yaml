@@ -1,7 +1,7 @@
 # Example .pre-commit-config.yaml entry.
 repos:
   - repo: https://github.com/mayank-urnextdoor/slop-score
-    rev: main  # pin to a commit SHA or tag for reproducible runs
+    rev: v0.1.0  # a release tag or commit SHA; run `pre-commit autoupdate` to upgrade
     hooks:
       - id: slop-score
         args: ["--fail-above", "35"]
