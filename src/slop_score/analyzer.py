@@ -21,6 +21,7 @@ always sum to the overall score.
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections.abc import Iterable, Sequence
 
@@ -58,17 +59,32 @@ def _is_allowed(finding: Finding, text: str, allow: set[str]) -> bool:
 
 
 def _resolve_overlaps(found: list[tuple[Detector, list[Finding]]]) -> None:
-    """Drop lexical findings that overlap a finding from an earlier lexical detector."""
-    claimed: list[tuple[int, int]] = []
+    """Drop lexical findings that overlap a finding from an earlier lexical detector.
+
+    Claimed spans are kept as sorted, disjoint intervals so each check is a
+    binary search. A linear scan made long documents quadratic.
+    """
+    starts: list[int] = []
+    ends: list[int] = []
+
+    def overlaps(start: int, end: int) -> bool:
+        i = bisect.bisect_right(starts, start) - 1
+        return any(0 <= j < len(starts) and starts[j] < end and start < ends[j] for j in (i, i + 1))
+
     for detector, findings in found:
         if not detector.lexical:
             continue
-        kept = [
-            f
-            for f in findings
-            if not any(f.span.start < end and start < f.span.end for start, end in claimed)
-        ]
-        claimed.extend((f.span.start, f.span.end) for f in kept)
+        kept = [f for f in findings if not overlaps(f.span.start, f.span.end)]
+        merged: list[list[int]] = []
+        for start, end in sorted(
+            [*zip(starts, ends, strict=True), *((f.span.start, f.span.end) for f in kept)]
+        ):
+            if merged and start < merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        starts = [s for s, _ in merged]
+        ends = [e for _, e in merged]
         findings[:] = kept
 
 
