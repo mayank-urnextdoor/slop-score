@@ -11,11 +11,13 @@ from slop_score.detectors import (
     FramingDetector,
     HedgingDetector,
     MarkdownDecorationDetector,
+    PatternSet,
     RuleOfThreeDetector,
     StockPhraseDetector,
     TransitionDetector,
     VocabularyDetector,
     available_detectors,
+    compile_patterns,
 )
 from slop_score.text import Document
 
@@ -256,3 +258,14 @@ def test_custom_detector_plugs_in() -> None:
     report = Analyzer(detectors=[ExclamationDetector()]).analyze("Wow! Amazing! Great!")
     assert report.score > 50
     assert len(report.findings) == 3
+
+
+def test_pattern_set_first_listed_wins_and_respects_hyphens() -> None:
+    patterns = PatternSet(
+        compile_patterns([("could potentially", "a", 2.0), ("potentially", "b", 1.0)])
+    )
+    hits = [(p.suggestion, s, e) for p, s, e in patterns.finditer("It could potentially work.")]
+    assert hits == [("a", 3, 20)]
+    assert list(patterns.finditer("a non-potentially odd case")) == []
+    assert patterns.match("x potentially", 2, 13) is not None
+    assert patterns.match("x potentially", 1, 13) is None

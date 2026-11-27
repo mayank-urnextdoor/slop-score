@@ -8,14 +8,12 @@ from typing import Any, ClassVar
 from .. import lexicon
 from ..models import Finding
 from ..text import Document, Sentence
-from .base import Detector, Evaluation, Pattern, compile_patterns, saturate
+from .base import Detector, Evaluation, PatternSet, compile_patterns, saturate
 
 
-def _scan(doc: Document, patterns: list[Pattern]) -> Iterator[tuple[Pattern, int, int]]:
-    for pattern in patterns:
-        for m in pattern.regex.finditer(doc.masked):
-            if m.end() > m.start():
-                yield pattern, m.start(), m.end()
+def _with_extra(builtin: list[lexicon.Entry], extra: list[Any]) -> PatternSet:
+    # User patterns go first so they win when they overlap a built-in one.
+    return PatternSet(compile_patterns(extra) + compile_patterns(builtin))
 
 
 def _quote(text: str) -> str:
@@ -32,10 +30,10 @@ class _LexiconDetector(Detector):
 
     def __init__(self, *, weight: float | None = None, **options: Any) -> None:
         super().__init__(weight=weight, **options)
-        self.patterns = compile_patterns(self.builtin) + compile_patterns(self.options["extra"])
+        self.patterns = _with_extra(self.builtin, self.options["extra"])
 
     def find(self, doc: Document) -> Iterable[Finding]:
-        for pattern, start, end in _scan(doc, self.patterns):
+        for pattern, start, end in self.patterns.finditer(doc.masked):
             matched = _quote(doc.text[start:end])
             yield self.finding(
                 start,
@@ -77,29 +75,24 @@ class TransitionDetector(Detector):
 
     def __init__(self, *, weight: float | None = None, **options: Any) -> None:
         super().__init__(weight=weight, **options)
-        self.patterns = compile_patterns(lexicon.FILLER_TRANSITIONS) + compile_patterns(
-            self.options["extra"]
-        )
+        self.patterns = _with_extra(lexicon.FILLER_TRANSITIONS, self.options["extra"])
 
     def find(self, doc: Document) -> Iterable[Finding]:
         for sentence in doc.sentences:
-            head = _leading(doc, sentence)
-            for pattern in self.patterns:
-                m = pattern.regex.match(doc.masked, head, sentence.span.end)
-                if not m or m.start() != head:
-                    continue
-                after = doc.masked[m.end() : m.end() + 1]
-                if after not in (",", ""):
-                    continue  # "Thus far" or "Overall performance" is not a transition
-                word = doc.text[m.start() : m.end()]
-                yield self.finding(
-                    m.start(),
-                    m.end() + (1 if after == "," else 0),
-                    f"Filler transition: '{word},'",
-                    pattern.suggestion,
-                    pattern.weight,
-                )
-                break
+            hit = self.patterns.match(doc.masked, _leading(doc, sentence), sentence.span.end)
+            if hit is None:
+                continue
+            pattern, start, end = hit
+            after = doc.masked[end : end + 1]
+            if after not in (",", ""):
+                continue  # "Thus far" or "Overall performance" is not a transition
+            yield self.finding(
+                start,
+                end + (1 if after == "," else 0),
+                f"Filler transition: '{doc.text[start:end]},'",
+                pattern.suggestion,
+                pattern.weight,
+            )
 
 
 def _leading(doc: Document, sentence: Sentence) -> int:
@@ -123,9 +116,9 @@ class FramingDetector(Detector):
 
     def __init__(self, *, weight: float | None = None, **options: Any) -> None:
         super().__init__(weight=weight, **options)
-        self.openers = compile_patterns(lexicon.OPENERS)
-        self.closers = compile_patterns(lexicon.CLOSERS)
-        self.sign_offs = compile_patterns(lexicon.SIGN_OFFS)
+        self.openers = PatternSet(compile_patterns(lexicon.OPENERS))
+        self.closers = PatternSet(compile_patterns(lexicon.CLOSERS))
+        self.sign_offs = PatternSet(compile_patterns(lexicon.SIGN_OFFS))
 
     def find(self, doc: Document) -> Iterable[Finding]:
         prose_blocks = sorted(
@@ -142,7 +135,7 @@ class FramingDetector(Detector):
                 yield from self._match_at(doc, head, sentence, self.openers, "Generic opener")
             if sentence.block_index in closing:
                 yield from self._match_at(doc, head, sentence, self.closers, "Recap closer")
-        for pattern, start, end in _scan(doc, self.sign_offs):
+        for pattern, start, end in self.sign_offs.finditer(doc.masked):
             yield self.finding(
                 start,
                 end,
@@ -156,20 +149,19 @@ class FramingDetector(Detector):
         doc: Document,
         head: int,
         sentence: Sentence,
-        patterns: list[Pattern],
+        patterns: PatternSet,
         label: str,
     ) -> Iterator[Finding]:
-        for pattern in patterns:
-            m = pattern.regex.match(doc.masked, head, sentence.span.end)
-            if m:
-                yield self.finding(
-                    m.start(),
-                    m.end(),
-                    f"{label}: '{_quote(doc.text[m.start() : m.end()])}'",
-                    pattern.suggestion,
-                    pattern.weight,
-                )
-                return
+        hit = patterns.match(doc.masked, head, sentence.span.end)
+        if hit is not None:
+            pattern, start, end = hit
+            yield self.finding(
+                start,
+                end,
+                f"{label}: '{_quote(doc.text[start:end])}'",
+                pattern.suggestion,
+                pattern.weight,
+            )
 
     def evaluate(self, doc: Document, findings: list[Finding]) -> Evaluation:
         # Framing is a property of the document's shape, not its length, so

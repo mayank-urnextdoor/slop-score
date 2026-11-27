@@ -14,7 +14,7 @@ from typing import Any, ClassVar
 from .. import lexicon
 from ..models import Finding
 from ..text import Document
-from .base import Detector, Evaluation, compile_patterns, saturate
+from .base import Detector, Evaluation, PatternSet, compile_patterns, saturate
 
 
 class _ThresholdDetector(Detector):
@@ -44,28 +44,25 @@ class HedgingDetector(_ThresholdDetector):
 
     def __init__(self, *, weight: float | None = None, **options: Any) -> None:
         super().__init__(weight=weight, **options)
-        self.patterns = compile_patterns(lexicon.HEDGES) + compile_patterns(self.options["extra"])
+        # Multi-word hedges ("could potentially") come first in the lexicon, so
+        # they claim their span before the single words inside them.
+        self.patterns = PatternSet(
+            compile_patterns(self.options["extra"]) + compile_patterns(lexicon.HEDGES)
+        )
 
     def find(self, doc: Document) -> Iterable[Finding]:
-        taken: list[tuple[int, int]] = []
-        # Patterns are ordered so that multi-word hedges ("could potentially")
-        # claim their span before the single words inside them.
-        for pattern in self.patterns:
-            for m in pattern.regex.finditer(doc.masked):
-                if any(m.start() < e and s < m.end() for s, e in taken):
-                    continue
-                taken.append((m.start(), m.end()))
-                word = " ".join(doc.text[m.start() : m.end()].split())
-                stacked = pattern.weight >= 2.0
-                yield self.finding(
-                    m.start(),
-                    m.end(),
-                    f"Stacked hedge: '{word}'" if stacked else f"Hedge: '{word}'",
-                    "Pick one qualifier, or commit to the claim."
-                    if stacked
-                    else "Commit to the claim, or say what the uncertainty depends on.",
-                    pattern.weight,
-                )
+        for pattern, start, end in self.patterns.finditer(doc.masked):
+            word = " ".join(doc.text[start:end].split())
+            stacked = pattern.weight >= 2.0
+            yield self.finding(
+                start,
+                end,
+                f"Stacked hedge: '{word}'" if stacked else f"Hedge: '{word}'",
+                "Pick one qualifier, or commit to the claim."
+                if stacked
+                else "Commit to the claim, or say what the uncertainty depends on.",
+                pattern.weight,
+            )
 
 
 class EmDashDetector(_ThresholdDetector):
@@ -77,7 +74,9 @@ class EmDashDetector(_ThresholdDetector):
     unit = "dashes"
     default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 0.8}
 
-    _DASH_RE = re.compile(r"\s*—\s*|(?<=\w) – (?=\w)|(?<=\w) ?--(?!-) ?(?=\w)")
+    # Optional single spaces only: masked code blocks become long runs of
+    # spaces, and a leading \s* would make the scan quadratic on them.
+    _DASH_RE = re.compile(r" ?— ?|(?<=\w) – (?=\w)|(?<=\w) ?--(?!-) ?(?=\w)")
 
     def find(self, doc: Document) -> Iterable[Finding]:
         for m in self._DASH_RE.finditer(doc.masked):

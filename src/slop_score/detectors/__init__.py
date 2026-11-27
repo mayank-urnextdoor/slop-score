@@ -15,7 +15,15 @@ from __future__ import annotations
 
 from importlib.metadata import entry_points
 
-from .base import ConfigError, Detector, Evaluation, Pattern, compile_patterns, saturate
+from .base import (
+    ConfigError,
+    Detector,
+    Evaluation,
+    Pattern,
+    PatternSet,
+    compile_patterns,
+    saturate,
+)
 from .density import EmDashDetector, HedgingDetector, RuleOfThreeDetector
 from .lexical import FramingDetector, StockPhraseDetector, TransitionDetector, VocabularyDetector
 from .structure import BurstinessDetector, MarkdownDecorationDetector
@@ -60,6 +68,7 @@ __all__ = [
     "HedgingDetector",
     "MarkdownDecorationDetector",
     "Pattern",
+    "PatternSet",
     "RuleOfThreeDetector",
     "StockPhraseDetector",
     "TransitionDetector",

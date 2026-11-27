@@ -318,8 +318,10 @@ enabled = false
 
 `extra` patterns are plain phrases unless `regex = true`. Whitespace in a plain phrase matches
 any run of whitespace, including line breaks. The lexical detectors accept `extra`: that means
-`stock-phrases`, `llm-vocabulary`, `transitions` and `hedging`. Unknown keys, detector ids and
-options are errors, so a typo fails loudly instead of being ignored.
+`stock-phrases`, `llm-vocabulary`, `transitions` and `hedging`. Your patterns are checked
+before the built-in ones, so they win where both match. Regex patterns are combined into one
+expression internally, so avoid named groups and backreferences in them. Unknown keys,
+detector ids and options are errors, so a typo fails loudly instead of being ignored.
 
 Detector options and their defaults:
 

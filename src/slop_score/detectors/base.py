@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -46,20 +46,27 @@ def saturate(x: float, scale: float) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Pattern:
-    """A compiled lexicon entry: regex plus the advice attached to it."""
+    """A lexicon entry: regex source plus the advice attached to it."""
 
-    regex: re.Pattern[str]
+    source: str
     suggestion: str
     weight: float = 1.0
-    label: str = ""
+
+
+# Matches must start and end on a word boundary, and hyphenated compounds
+# ("non-robust") do not count as the bare word.
+_BOUNDED = r"\b(?<!-)(?:{})(?![\w-])"
 
 
 def compile_patterns(
     entries: Iterable[tuple[str, str, float] | Mapping[str, Any]],
-    *,
-    word_bounded: bool = True,
 ) -> list[Pattern]:
-    """Compile ``(regex, suggestion, weight)`` tuples or config mappings."""
+    """Validate ``(regex, suggestion, weight)`` tuples or config mappings.
+
+    Config mappings take ``pattern``, and optionally ``suggestion``,
+    ``weight`` and ``regex``. Without ``regex = true`` the pattern is a plain
+    phrase in which any whitespace matches any run of whitespace.
+    """
     compiled: list[Pattern] = []
     for entry in entries:
         if isinstance(entry, Mapping):
@@ -73,13 +80,55 @@ def compile_patterns(
                 source = r"\s+".join(re.escape(part) for part in source.split())
         else:
             source, suggestion, weight = entry
-        body = rf"(?<![\w-])(?:{source})(?![\w-])" if word_bounded else source
         try:
-            regex = re.compile(body, re.IGNORECASE)
+            re.compile(_BOUNDED.format(source), re.IGNORECASE)
         except re.error as exc:
             raise ConfigError(f"invalid pattern {source!r}: {exc}") from exc
-        compiled.append(Pattern(regex, suggestion, weight, source))
+        compiled.append(Pattern(source, suggestion, weight))
     return compiled
+
+
+class PatternSet:
+    """Many patterns compiled into one alternation, so a document is scanned once.
+
+    Scanning with one combined regex is an order of magnitude faster than
+    running each pattern separately. When several patterns could match at the
+    same position, the one listed first wins, so put longer or more specific
+    patterns ("could potentially") before the shorter ones they contain.
+    Matches never overlap.
+    """
+
+    def __init__(self, patterns: Iterable[Pattern]) -> None:
+        self.patterns = list(patterns)
+        if self.patterns:
+            alternation = "|".join(f"(?P<p{i}>{p.source})" for i, p in enumerate(self.patterns))
+            self._regex: re.Pattern[str] | None = re.compile(
+                _BOUNDED.format(alternation), re.IGNORECASE
+            )
+        else:
+            self._regex = None
+
+    def _pattern_for(self, m: re.Match[str]) -> Pattern:
+        name = m.lastgroup
+        if name is None or not name.startswith("p"):
+            name = next(k for k, v in m.groupdict().items() if v is not None)
+        return self.patterns[int(name[1:])]
+
+    def finditer(self, text: str) -> Iterator[tuple[Pattern, int, int]]:
+        if self._regex is None:
+            return
+        for m in self._regex.finditer(text):
+            if m.end() > m.start():
+                yield self._pattern_for(m), m.start(), m.end()
+
+    def match(self, text: str, pos: int, endpos: int) -> tuple[Pattern, int, int] | None:
+        """Match at exactly *pos*, or return ``None``."""
+        if self._regex is None:
+            return None
+        m = self._regex.match(text, pos, endpos)
+        if m is None or m.end() == m.start():
+            return None
+        return self._pattern_for(m), m.start(), m.end()
 
 
 class Detector(ABC):
