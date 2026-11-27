@@ -1,0 +1,25 @@
+# Example .slop-score.toml. Place it at your repository root; slop-score
+# looks in the current directory and its parents. The same keys also work
+# under [tool.slop-score] in pyproject.toml.
+
+# Exit with status 1 when any file scores above this (CLI --fail-above wins).
+fail_above = 40
+
+# Detector ids to switch off entirely. See `slop-score --list-detectors`.
+disable = ["em-dash"]
+
+# Matched text to ignore everywhere (case-insensitive).
+allow = ["robust", "comprehensive"]
+
+[detectors.hedging]
+weight = 0.2              # 0 to 1; how much this detector can move the score
+max_per_100_words = 3.0   # hedges tolerated before it reports anything
+
+[detectors.stock-phrases]
+extra = [
+  { pattern = "move the needle", suggestion = "Say what improves and by how much." },
+  { pattern = "circle back(?: on)?", regex = true, weight = 0.8 },
+]
+
+[detectors.burstiness]
+min_variation = 0.15

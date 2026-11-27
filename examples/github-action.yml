@@ -1,0 +1,33 @@
+# Example workflow: score the Markdown files changed in a pull request.
+# Copy to .github/workflows/prose.yml in your repository.
+name: Prose check
+
+on:
+  pull_request:
+    paths: ["**/*.md"]
+
+permissions:
+  contents: read
+
+jobs:
+  slop-score:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install slop-score
+        run: pip install "git+https://github.com/mayank-urnextdoor/slop-score@main"
+      - name: Score changed Markdown files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD -- '*.md')
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No Markdown changes."
+            exit 0
+          fi
+          slop-score "${files[@]}" --fail-above 40

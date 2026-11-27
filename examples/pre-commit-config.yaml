@@ -1,0 +1,8 @@
+# Example .pre-commit-config.yaml entry.
+repos:
+  - repo: https://github.com/mayank-urnextdoor/slop-score
+    rev: main  # pin to a commit SHA or tag for reproducible runs
+    hooks:
+      - id: slop-score
+        args: ["--fail-above", "35"]
+        files: ^docs/

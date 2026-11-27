@@ -104,3 +104,11 @@ def test_missing_file() -> None:
 def test_only_filter() -> None:
     detectors = Config().build_detectors(only={"hedging", "em-dash"})
     assert [d.id for d in detectors] == ["hedging", "em-dash"]
+
+
+def test_shipped_example_config_is_valid() -> None:
+    example = Path(__file__).parents[1] / "examples" / "slop-score.toml"
+    config = load_config(example)
+    ids = [d.id for d in config.build_detectors()]
+    assert "em-dash" not in ids
+    assert config.fail_above == 40

@@ -1,0 +1,10 @@
+- id: slop-score
+  name: slop-score
+  description: Flag formulaic, LLM-flavoured prose in Markdown files.
+  entry: slop-score --quiet
+  language: python
+  types: [markdown]
+  # Fail the commit when a file scores above 40. Override with `args:` in
+  # your .pre-commit-config.yaml, or set `fail_above` in .slop-score.toml
+  # and pass `args: []`.
+  args: ["--fail-above", "40"]
