@@ -159,3 +159,108 @@ def test_rewrite_to_file_and_json(
     assert "rewrite written" in err
     rewrite = json.loads(out)["reports"][0]["rewrite"]
     assert rewrite["score"] < 15
+
+
+# Regressions found while using the CLI as a new user on Windows.
+
+
+def test_unexpanded_glob_is_expanded(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    # PowerShell and cmd.exe pass "docs/*.md" through literally.
+    docs = tmp_path / "docs" / "sub"
+    docs.mkdir(parents=True)
+    (tmp_path / "docs" / "a.md").write_text("Plain text.", encoding="utf-8")
+    (docs / "b.md").write_text("Let's delve in.", encoding="utf-8")
+    code, out, _ = run(capsys, "docs/*.md", "-q")
+    assert code == 0
+    assert out.count("\n") == 1
+    assert "a.md" in out
+    _, out, _ = run(capsys, "docs/**/*.md", "-q")
+    assert "a.md" in out
+    assert "b.md" in out
+    code, _, err = run(capsys, "nothing/*.md")
+    assert code == 2
+    assert "no files match" in err
+
+
+def test_directory_gives_a_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "docs").mkdir()
+    code, _, err = run(capsys, "docs")
+    assert code == 2
+    assert "is a directory" in err
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xef\xbb\xbfIn today's fast-paced world, it works.",
+        "In today's fast-paced world, it works.".encode("utf-16"),
+        b"In today's fast-paced world,\r\nit works.\r\n",
+    ],
+    ids=["utf-8-bom", "utf-16", "crlf"],
+)
+def test_file_encodings(tmp_path: Path, capsys: pytest.CaptureFixture[str], data: bytes) -> None:
+    (tmp_path / "draft.md").write_bytes(data)
+    code, out, _ = run(capsys, "draft.md", "--json")
+    assert code == 0
+    report = json.loads(out)["reports"][0]
+    framing = next(d for d in report["detectors"] if d["detector"] == "framing")
+    assert framing["findings"], "the opener must be found after a BOM too"
+    assert "\r" not in framing["findings"][0]["excerpt"]
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [(b"\x89PNG\r\n\x1a\n\x00\x00", "binary"), (b"Caf\xe9 au lait.", "not valid UTF-8")],
+)
+def test_unreadable_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], data: bytes, message: str
+) -> None:
+    (tmp_path / "bad.md").write_bytes(data)
+    code, _, err = run(capsys, "bad.md")
+    assert code == 2
+    assert message in err
+
+
+def test_stdin_bytes_are_decoded_as_utf8(capsys: pytest.CaptureFixture[str]) -> None:
+    # On Windows, text-mode stdin uses the legacy code page and garbles UTF-8.
+    text = "यह एक परीक्षण है। Fast — cheap — simple — done."
+    stdin = io.TextIOWrapper(io.BytesIO(text.encode()), encoding="cp1252")
+    code = cli.main(["--json", "--only", "em-dash"], stdin=stdin)
+    report = json.loads(capsys.readouterr().out)["reports"][0]
+    assert code == 0
+    assert len(report["detectors"][0]["findings"]) == 3
+
+
+def test_no_input_on_a_terminal_does_not_hang(capsys: pytest.CaptureFixture[str]) -> None:
+    class Tty(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    code = cli.main([], stdin=Tty())
+    assert code == 2
+    assert "no input" in capsys.readouterr().err
+
+
+def test_negative_max_findings_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        run(capsys, SLOPPY, "--max-findings", "-1")
+    assert exc.value.code == 2
+
+
+def test_closed_stdout_exits_quietly(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(cli, "_main", broken)
+    assert cli.main([SLOPPY]) == 2
+
+
+def test_rewrite_output_write_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fake_rewriter: FakeRewriter
+) -> None:
+    target = tmp_path / "missing-dir" / "out.md"
+    code, _, err = run(capsys, SLOPPY, "--rewrite", "-q", "-o", str(target))
+    assert code == 2
+    assert "cannot write" in err

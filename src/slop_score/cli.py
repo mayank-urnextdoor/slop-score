@@ -8,10 +8,14 @@ configuration or I/O errors.
 from __future__ import annotations
 
 import argparse
+import codecs
+import errno
+import glob
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import IO, Any
 
 from rich.console import Console
 from rich.panel import Panel
@@ -26,6 +30,17 @@ from .models import Report
 from .render import render_report, score_style, to_json
 
 EXIT_OK, EXIT_FAIL, EXIT_ERROR = 0, 1, 2
+_GLOB_CHARS = frozenset("*?[")
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = -1
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"expected 0 or a positive whole number, got {value!r}")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,7 +52,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
-        "paths", nargs="*", metavar="PATH", help="files to check; '-' or nothing reads stdin"
+        "paths",
+        nargs="*",
+        metavar="PATH",
+        help=(
+            "files or glob patterns (quoted patterns like 'docs/**/*.md' are expanded "
+            "by slop-score); '-' reads stdin, as does piping text in with no PATH"
+        ),
     )
     parser.add_argument("--json", action="store_true", help="print a JSON report")
     parser.add_argument(
@@ -61,7 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-findings",
-        type=int,
+        type=_non_negative_int,
         default=50,
         metavar="N",
         help="findings to show per input in the terminal report (0 = all, default 50)",
@@ -95,20 +116,66 @@ def _resolve_config(args: argparse.Namespace) -> Config:
     return load_config(found) if found else Config()
 
 
-def _read_inputs(paths: Sequence[str], stdin: TextIO) -> list[tuple[str, str]]:
-    if not paths:
-        paths = ["-"]
-    inputs: list[tuple[str, str]] = []
+def _expand_paths(paths: Sequence[str]) -> list[str]:
+    """Expand glob patterns the shell left alone.
+
+    PowerShell and cmd.exe pass ``docs/*.md`` through unexpanded, and so does
+    a quoted pattern in any shell. A path that exists is always taken as is.
+    """
+    expanded: list[str] = []
     for p in paths:
-        if p == "-":
-            inputs.append(("<stdin>", stdin.read()))
+        if p == "-" or Path(p).exists() or not _GLOB_CHARS & set(p):
+            expanded.append(p)
             continue
+        matches = [m for m in sorted(glob.glob(p, recursive=True)) if Path(m).is_file()]
+        if not matches:
+            raise ConfigError(f"no files match {p}")
+        expanded.extend(matches)
+    return expanded
+
+
+def decode_text(data: bytes, name: str) -> str:
+    """Decode file or stdin bytes: UTF-8, with or without a BOM, or UTF-16 with a BOM.
+
+    Windows PowerShell 5.1 writes UTF-16 with ``>`` and many editors add a
+    UTF-8 BOM, so both are accepted. Line endings are normalised to ``\\n``.
+    """
+    try:
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text = data.decode("utf-16")
+        elif b"\x00" in data:
+            raise ConfigError(f"cannot read {name}: it looks like a binary file")
+        else:
+            text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(
+            f"cannot read {name}: not valid UTF-8 (byte {data[exc.start]:#04x} at offset "
+            f"{exc.start}); save the file as UTF-8 and try again"
+        ) from exc
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_inputs(paths: Sequence[str], stdin: IO[Any]) -> list[tuple[str, str]]:
+    inputs: list[tuple[str, str]] = []
+    for p in _expand_paths(paths or ["-"]):
+        if p == "-":
+            # Read bytes where possible: on Windows, text-mode stdin uses the
+            # legacy code page and would garble UTF-8 piped in from other tools.
+            raw = getattr(stdin, "buffer", stdin).read()
+            text = decode_text(raw, "<stdin>") if isinstance(raw, bytes) else raw
+            inputs.append(("<stdin>", text))
+            continue
+        path = Path(p)
+        if path.is_dir():
+            pattern = f"{p.rstrip('/')}/**/*.md"
+            raise ConfigError(f"{p} is a directory; pass files or a pattern such as '{pattern}'")
         try:
-            inputs.append((p, Path(p).read_text(encoding="utf-8")))
+            data = path.read_bytes()
         except FileNotFoundError as exc:
             raise ConfigError(f"no such file: {p}") from exc
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ConfigError(f"cannot read {p}: {exc}") from exc
+        except OSError as exc:
+            raise ConfigError(f"cannot read {p}: {exc.strerror or exc}") from exc
+        inputs.append((p, decode_text(data, p)))
     return inputs
 
 
@@ -138,9 +205,38 @@ def _run_rewrite(
     return {"rewrite": {"text": text, "score": round(after.score, 1), "label": after.label}}
 
 
-def main(argv: Sequence[str] | None = None, *, stdin: TextIO | None = None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, *, stdin: IO[Any] | None = None) -> int:
+    try:
+        return _main(argv, stdin=stdin)
+    except OSError as exc:
+        # The reader went away, as in `slop-score ... | head`. Windows reports
+        # this as EINVAL rather than EPIPE.
+        if exc.errno not in (errno.EPIPE, errno.EINVAL):
+            raise
+        _silence_stdout()
+        return EXIT_ERROR
+
+
+def _silence_stdout() -> None:
+    """Point stdout at devnull so the interpreter's final flush stays quiet."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _main(argv: Sequence[str] | None, *, stdin: IO[Any] | None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     stdin = stdin if stdin is not None else sys.stdin
+    if not args.paths and not args.list_detectors and stdin is not None and stdin.isatty():
+        parser.print_usage(sys.stderr)
+        sys.stderr.write(
+            "slop-score: error: no input; pass one or more files, or pipe text in "
+            "(for example: cat draft.md | slop-score)\n"
+        )
+        return EXIT_ERROR
     for stream in (sys.stdout, sys.stderr):
         # Windows consoles may default to a legacy code page; findings can
         # contain emoji and curly quotes.
@@ -203,7 +299,16 @@ def main(argv: Sequence[str] | None = None, *, stdin: TextIO | None = None) -> i
     rewrite = extra.get(reports[0].source or "", {}).get("rewrite") if args.rewrite else None
     if rewrite:
         if args.rewrite_output:
-            args.rewrite_output.write_text(rewrite["text"], encoding="utf-8")
+            try:
+                args.rewrite_output.write_text(rewrite["text"], encoding="utf-8")
+            except OSError as exc:
+                err.print(
+                    Text(
+                        f"error: cannot write {args.rewrite_output}: {exc.strerror or exc}",
+                        style="red",
+                    )
+                )
+                return EXIT_ERROR
             err.print(
                 Text(
                     f"rewrite written to {args.rewrite_output} "
