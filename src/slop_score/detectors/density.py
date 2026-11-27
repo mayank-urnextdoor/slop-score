@@ -74,9 +74,13 @@ class EmDashDetector(_ThresholdDetector):
     unit = "dashes"
     default_options: ClassVar[dict[str, Any]] = {"max_per_100_words": 0.8}
 
-    # Optional single spaces only: masked code blocks become long runs of
-    # spaces, and a leading \s* would make the scan quadratic on them.
-    _DASH_RE = re.compile(r" ?— ?|(?<=\w) – (?=\w)|(?<=\w) ?--(?!-) ?(?=\w)")
+    # A dash only counts as a connector when there is text on both sides. A
+    # lone dash, such as an empty-cell placeholder in a table ("| — |"), is
+    # not one, and neither is a command-line flag in prose ("the --json
+    # flag"), so "--" needs the same spacing on both sides. Optional single
+    # spaces only: masked code blocks become long runs of spaces, and a
+    # leading \s* would make the scan quadratic on them.
+    _DASH_RE = re.compile(r"(?<=[^\s|]) ?— ?(?=[^\s|])|(?<=\w) – (?=\w)|(?<=\w)(?: -- |--)(?=\w)")
 
     def find(self, doc: Document) -> Iterable[Finding]:
         for m in self._DASH_RE.finditer(doc.masked):

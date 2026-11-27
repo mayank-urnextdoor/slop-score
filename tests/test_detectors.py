@@ -164,6 +164,20 @@ class TestEmDash:
         _, result = run(EmDashDetector(max_per_100_words=0), "Pages 3-5.\n\n---\n\nwell-known")
         assert result.findings == []
 
+    def test_ignores_lone_dashes_and_cli_flags(self) -> None:
+        # Regression: table placeholders and flags in prose are not connectors.
+        text = (
+            "| Version | Fixes |\n| --- | --- |\n| 3.2 | — |\n| 3.1 | — |\n\n"
+            "Pass the --json flag or -- if you must -- nothing at all.\n\n"
+            "Wait—\n"
+        )
+        _, result = run(EmDashDetector(max_per_100_words=0), text)
+        assert [text[f.span.start : f.span.end].strip() for f in result.findings] == ["--", "--"]
+
+    def test_unspaced_em_dash_counts(self) -> None:
+        _, result = run(EmDashDetector(max_per_100_words=0), "Fast—cheap. Done **today** — ok.")
+        assert len(result.findings) == 2
+
 
 class TestRuleOfThree:
     def test_triplets(self) -> None:
