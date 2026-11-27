@@ -9,7 +9,7 @@ from typing import Any, ClassVar
 
 from ..models import Finding
 from ..text import Document, Sentence
-from .base import Detector, Evaluation, saturate
+from .base import ConfigError, Detector, Evaluation, saturate
 
 
 def _cv(values: list[int]) -> float:
@@ -37,6 +37,11 @@ class BurstinessDetector(Detector):
         "min_sentence_words": 4,
         "min_sentences": 6,
     }
+
+    def __init__(self, *, weight: float | None = None, **options: Any) -> None:
+        super().__init__(weight=weight, **options)
+        if self.options["window"] < 2:
+            raise ConfigError("option 'window' for detector 'burstiness' must be at least 2")
 
     def _runs(self, doc: Document) -> list[list[Sentence]]:
         """Group prose sentences into runs, split by headings, lists and tables.

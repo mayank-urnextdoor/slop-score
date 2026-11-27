@@ -88,12 +88,32 @@ def test_pyproject_without_table_is_skipped(tmp_path: Path) -> None:
         ("[detectors.stock-phrases]\nextra = [{ suggestion = 'x' }]", "missing 'pattern'"),
         ("[detectors.stock-phrases]\nextra = [{ pattern = '(', regex = true }]", "invalid pattern"),
         ("this is not toml", "invalid TOML"),
+        # Regressions: these used to crash with a traceback instead of a ConfigError.
+        ("[detectors.hedging]\nmax_per_100_words = 'lots'", "must be a number"),
+        ("[detectors.hedging]\nmax_per_100_words = -1", "at least 0"),
+        ("[detectors.burstiness]\nwindow = 0", "at least 1"),
+        ("[detectors.burstiness]\nwindow = 1", "at least 2"),
+        ("[detectors.burstiness]\nwindow = 2.5", "whole number"),
+        ("[detectors.framing]\nclosing_blocks = 0", "at least 1"),
+        ("[detectors.stock-phrases]\nextra = 'move the needle'", "must be a list"),
+        ("[detectors.stock-phrases]\nextra = [1]", "strings or tables"),
+        ("[detectors.stock-phrases]\nextra = [['a', 'b']]", "strings or tables"),
+        ("[detectors.stock-phrases]\nextra = [{ pattern = 'x', weight = 'big' }]", "'weight'"),
+        ("[detectors.stock-phrases]\nextra = [{ pattern = 'x', sugestion = 'y' }]", "unknown key"),
     ],
 )
 def test_invalid_config(tmp_path: Path, toml: str, message: str) -> None:
     path = write(tmp_path / ".slop-score.toml", toml)
     with pytest.raises(ConfigError, match=message):
         load_config(path).build_detectors()
+
+
+def test_extra_accepts_bare_strings(tmp_path: Path) -> None:
+    path = write(
+        tmp_path / ".slop-score.toml", '[detectors.stock-phrases]\nextra = ["move the needle"]'
+    )
+    report = analyze("This will move  the needle for us.", load_config(path))
+    assert any(f.message == "Stock phrase: 'move the needle'" for f in report.findings)
 
 
 def test_missing_file() -> None:

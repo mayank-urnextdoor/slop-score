@@ -56,36 +56,81 @@ class Pattern:
 # Matches must start and end on a word boundary, and hyphenated compounds
 # ("non-robust") do not count as the bare word.
 _BOUNDED = r"\b(?<!-)(?:{})(?![\w-])"
+_ENTRY_KEYS = frozenset({"pattern", "suggestion", "weight", "regex"})
 
 
 def compile_patterns(
-    entries: Iterable[tuple[str, str, float] | Mapping[str, Any]],
+    entries: Iterable[tuple[str, str, float] | Mapping[str, Any] | str],
 ) -> list[Pattern]:
-    """Validate ``(regex, suggestion, weight)`` tuples or config mappings.
+    """Validate ``(regex, suggestion, weight)`` tuples or config entries.
 
-    Config mappings take ``pattern``, and optionally ``suggestion``,
-    ``weight`` and ``regex``. Without ``regex = true`` the pattern is a plain
-    phrase in which any whitespace matches any run of whitespace.
+    Config entries are mappings with ``pattern``, and optionally
+    ``suggestion``, ``weight`` and ``regex``, or bare strings as a shorthand
+    for ``{ pattern = "..." }``. Without ``regex = true`` the pattern is a
+    plain phrase in which any whitespace matches any run of whitespace.
     """
     compiled: list[Pattern] = []
     for entry in entries:
+        if isinstance(entry, str):
+            entry = {"pattern": entry}
         if isinstance(entry, Mapping):
-            try:
-                source = str(entry["pattern"])
-            except KeyError as exc:
-                raise ConfigError(f"phrase entry is missing 'pattern': {dict(entry)!r}") from exc
-            suggestion = str(entry.get("suggestion", ""))
-            weight = float(entry.get("weight", 1.0))
-            if not entry.get("regex", False):
-                source = r"\s+".join(re.escape(part) for part in source.split())
-        else:
+            source, suggestion, weight = _parse_entry(entry)
+        elif isinstance(entry, tuple) and len(entry) == 3:
             source, suggestion, weight = entry
+        else:
+            raise ConfigError(
+                f"phrase entries must be strings or tables like "
+                f'{{ pattern = "..." }}, got {entry!r}'
+            )
         try:
             re.compile(_BOUNDED.format(source), re.IGNORECASE)
         except re.error as exc:
             raise ConfigError(f"invalid pattern {source!r}: {exc}") from exc
         compiled.append(Pattern(source, suggestion, weight))
     return compiled
+
+
+def _parse_entry(entry: Mapping[str, Any]) -> tuple[str, str, float]:
+    """Check one config phrase entry and return ``(regex, suggestion, weight)``."""
+    unknown = set(entry) - _ENTRY_KEYS
+    if unknown:
+        raise ConfigError(
+            f"unknown key(s) in phrase entry {dict(entry)!r}: {', '.join(sorted(unknown))} "
+            f"(known: {', '.join(sorted(_ENTRY_KEYS))})"
+        )
+    if "pattern" not in entry:
+        raise ConfigError(f"phrase entry is missing 'pattern': {dict(entry)!r}")
+    source = entry["pattern"]
+    if not isinstance(source, str) or not source.strip():
+        raise ConfigError(f"phrase entry needs a non-empty 'pattern' string: {dict(entry)!r}")
+    suggestion = entry.get("suggestion", "")
+    weight = entry.get("weight", 1.0)
+    regex = entry.get("regex", False)
+    if not isinstance(suggestion, str):
+        raise ConfigError(f"'suggestion' must be a string in phrase entry {source!r}")
+    if isinstance(weight, bool) or not isinstance(weight, int | float) or weight <= 0:
+        raise ConfigError(f"'weight' must be a positive number in phrase entry {source!r}")
+    if not isinstance(regex, bool):
+        raise ConfigError(f"'regex' must be true or false in phrase entry {source!r}")
+    if not regex:
+        source = r"\s+".join(re.escape(part) for part in source.split())
+    return source, suggestion, float(weight)
+
+
+def _check_option(detector_id: str, key: str, value: Any, default: Any) -> None:
+    """Type-check one configured option against the type of its default."""
+    where = f"option '{key}' for detector '{detector_id}'"
+    if isinstance(default, bool):
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} must be true or false, got {value!r}")
+    elif isinstance(default, int):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f"{where} must be a whole number of at least 1, got {value!r}")
+    elif isinstance(default, float):
+        if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+            raise ConfigError(f"{where} must be a number of at least 0, got {value!r}")
+    elif isinstance(default, list) and not isinstance(value, list):
+        raise ConfigError(f"{where} must be a list, got {value!r}")
 
 
 class PatternSet:
@@ -160,6 +205,8 @@ class Detector(ABC):
                 f"unknown option(s) for detector '{self.id}': {', '.join(sorted(unknown))} "
                 f"(known: {known})"
             )
+        for key, value in options.items():
+            _check_option(self.id, key, value, self.default_options[key])
         self.weight = self.default_weight if weight is None else float(weight)
         if not 0.0 <= self.weight <= 1.0:
             raise ConfigError(f"weight for '{self.id}' must be between 0 and 1, got {self.weight}")
