@@ -112,6 +112,17 @@ def test_unavailable_without_key() -> None:
         get_rewriter()
 
 
+def test_missing_key_is_reported_before_importing_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: importing the SDK can take seconds, so a missing key must be
+    # caught first. Pretend the SDK is installed but make importing it fail.
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: object())
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    with pytest.raises(RewriteUnavailable, match="ANTHROPIC_API_KEY is not set"):
+        get_rewriter()
+
+
 def test_unavailable_without_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "anthropic", None)  # makes `import anthropic` fail
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")

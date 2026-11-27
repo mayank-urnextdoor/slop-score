@@ -6,6 +6,7 @@ without the optional ``llm`` extra installed.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from typing import Any
 
@@ -49,15 +50,17 @@ class ClaudeRewriter:
         self.max_tokens = max_tokens
         self.use_fallbacks = use_fallbacks
         if client is None:
-            try:
-                import anthropic
-            except ImportError as exc:
+            # Check for the SDK and the key before importing the SDK: the import
+            # is slow, and a missing key should be reported straight away.
+            if importlib.util.find_spec("anthropic") is None:
                 raise RewriteUnavailable(
                     "the Anthropic SDK is not installed; install the extra with "
                     "pip install 'slop-score[llm] @ git+https://github.com/mayank-urnextdoor/slop-score'"
-                ) from exc
+                )
             if not _credentials_present():
                 raise RewriteUnavailable("ANTHROPIC_API_KEY is not set")
+            import anthropic
+
             client = anthropic.Anthropic()
         self._client = client
 
