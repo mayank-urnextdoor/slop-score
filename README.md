@@ -1,6 +1,7 @@
 # slop-score
 
 [![CI](https://github.com/mayank-urnextdoor/slop-score/actions/workflows/ci.yml/badge.svg)](https://github.com/mayank-urnextdoor/slop-score/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/mayank-urnextdoor/slop-score)](https://github.com/mayank-urnextdoor/slop-score/releases/latest)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
@@ -17,6 +18,15 @@ sentence has the same length and every bullet starts with an emoji and a bold la
 > `Moreover,` too, and a model can be prompted to write plain prose. A high score means the
 > text has habits worth editing out. It proves nothing about who or what wrote it, so please
 > don't use it to accuse anyone of anything.
+
+**Status:** alpha, [v0.1.0](https://github.com/mayank-urnextdoor/slop-score/releases/tag/v0.1.0).
+Install from GitHub; it is not on PyPI yet. Scores can change between versions as the word
+lists and weights are tuned.
+
+**Contents:** [Why](#why) · [Demo](#demo) · [Install](#install) ·
+[Command line](#command-line) · [Library](#library) · [Detectors](#detectors) ·
+[Configuration](#configuration) · [Using it in CI](#using-it-in-ci) ·
+[Limitations](#limitations) · [Roadmap](#roadmap) · [Contributing](#contributing)
 
 ## Why
 
@@ -90,11 +100,18 @@ CI runs the tool on this README and fails the build if it scores above 15.
 Python 3.11 or newer. The package is not on PyPI yet, so install from GitHub:
 
 ```bash
+# latest release (recommended)
+pip install "git+https://github.com/mayank-urnextdoor/slop-score@v0.1.0"
+
+# latest commit on main
 pip install "git+https://github.com/mayank-urnextdoor/slop-score"
 
 # with the optional LLM rewrite feature
-pip install "slop-score[llm] @ git+https://github.com/mayank-urnextdoor/slop-score"
+pip install "slop-score[llm] @ git+https://github.com/mayank-urnextdoor/slop-score@v0.1.0"
 ```
+
+Check the install with `slop-score --version`. The only runtime dependency is `rich`; the
+`llm` extra adds the `anthropic` SDK.
 
 For development:
 
@@ -117,8 +134,19 @@ slop-score docs/*.md --fail-above 40  # exit 1 if any file scores above 40
 slop-score --list-detectors           # ids, weights and descriptions
 ```
 
-Other options: `--disable ID` and `--only ID` (both repeatable), `--config FILE`, `--no-config`,
-`--max-findings N` (0 shows all) and `--no-color`.
+| Option | What it does |
+| --- | --- |
+| `PATH ...` | Files or glob patterns. `-` reads stdin, as does piping text in with no path. |
+| `--json` | Print a JSON report instead of the terminal view. |
+| `-q`, `--quiet` | One summary line per file. |
+| `--fail-above N` | Exit 1 if any file scores above `N`. Overrides `fail_above` in config. |
+| `--disable ID`, `--only ID` | Switch detectors off, or run only some. Both can be repeated. |
+| `--config FILE`, `--no-config` | Use a specific config file, or ignore config files. |
+| `--max-findings N` | Findings shown per file in the terminal view. Default 50; `0` shows all. |
+| `--no-color` | Plain output without colors. |
+| `--list-detectors` | Print detector ids, weights and descriptions, then exit. |
+| `--rewrite`, `--model MODEL`, `-o FILE` | Optional LLM rewrite; see [below](#optional-llm-rewrite). |
+| `--version` | Print the version and exit. |
 
 PowerShell and cmd.exe don't expand `*`, so slop-score expands patterns itself. That also
 means a quoted recursive pattern works in any shell: `slop-score "docs/**/*.md"`. Files are
@@ -126,11 +154,13 @@ read as UTF-8, with or without a BOM, or as UTF-16 with a BOM (what `>` writes i
 PowerShell 5.1).
 
 The exit code is `0` when every file passes and `1` when any file is above the threshold.
+With no threshold (neither `--fail-above` nor `fail_above` in config), every score passes.
 Usage, config and file errors exit with `2`.
 
 ### JSON output
 
-The top level is always an object, so scripts don't need to special-case a single file:
+The top level is always an object, so scripts don't need to special-case a single file.
+This is `slop-score remote-work.md --json --fail-above 40`:
 
 ```json
 {
@@ -206,7 +236,7 @@ with open("draft.md", encoding="utf-8") as fh:
     text = fh.read()
 
 report = analyze(text, source="draft.md")
-print(report.score, report.label)  # for example: 94.9 heavy
+print(f"{report.score:.1f} {report.label}")  # for example: 94.9 heavy
 
 for result in report.results:  # per-detector breakdown
     print(result.detector, result.subscore, result.contribution, result.summary)
